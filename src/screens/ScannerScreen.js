@@ -28,6 +28,7 @@ const ScannerScreen = ({ navigation }) => {
   const [flashOn, setFlashOn]           = useState(false);
   const [lastResult, setLastResult]     = useState(null);
   const [detailStudent, setDetailStudent] = useState(null); // shown in bottom-sheet modal
+  const [detailType, setDetailType] = useState(null); // 'success' or 'duplicate'
   const [testedCodes, setTestedCodes] = useState([]); // recent scanned codes with status
   const [testedModalVisible, setTestedModalVisible] = useState(false);
 
@@ -55,7 +56,7 @@ const ScannerScreen = ({ navigation }) => {
     outputRange: [0, SCAN_BOX_SIZE - 4],
   });
 
-  // ── Show toast + open detail modal on success ─────────────────────────────
+  // ── Show toast + open detail modal on success or duplicate ─────────────────────────────
   const showResult = useCallback(
     (type, student) => {
       // ✅ FIX: Stop any running animations and reset tracking scale to prevent toast layout tearing
@@ -64,9 +65,10 @@ const ScannerScreen = ({ navigation }) => {
 
       setLastResult({ type, student });
 
-      if (type === 'success') {
-        // Open full detail popup immediately for successful scans
+      if (type === 'success' || type === 'duplicate') {
+        // Open full detail popup for successful scans and duplicate scans
         setDetailStudent(student);
+        setDetailType(type);
       }
 
       Animated.sequence([
@@ -120,11 +122,15 @@ const ScannerScreen = ({ navigation }) => {
 
       // Prevent immediate duplicate scans of same value
       if (lastScanned && String(lastScanned).toUpperCase() === scannedCode) {
-        // treat as duplicate
+        // treat as duplicate - but still look up full student data to display
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Vibration.vibrate([80]);
         incrementDuplicate();
-        showResult('duplicate', { userId: scannedCode });
+        
+        // Look up the student data for this code to show full details
+        const { found, studentData } = markReceived(scannedCode);
+        showResult('duplicate', found ? studentData : { userId: scannedCode });
+        
         // log tested code as duplicate
         setTestedCodes((prev) => [{ code: scannedCode, status: 'duplicate', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
         setTimeout(() => { cooldown.current = false; }, 1500);
@@ -205,11 +211,21 @@ const ScannerScreen = ({ navigation }) => {
   const detailRows = detailStudent
     ? [
         ['Student Name',       detailStudent.studentName],
+        ['Company Name',       detailStudent.industryOJT],
         ['User ID',            detailStudent.userId],
         ['Enrolment No',       detailStudent.enrolmentNo],
         ['Course',             detailStudent.courseName],
+        ['Course Code',        detailStudent.courseCode],
         ['Mobile Number',      detailStudent.mobileNumber],
+        ['Email',              detailStudent.email],
         ['SIDH ID',            detailStudent.sidhId],
+        ['Date of Birth',      detailStudent.dob],
+        ['Father\'s Name',     detailStudent.fathersName],
+        ['Mother\'s Name',     detailStudent.mothersName],
+        ['Aadhar No',          detailStudent.aadharNo],
+        ['OJT Status',         detailStudent.ojtStatus],
+        ['Result',             detailStudent.result],
+        ['Grade',              detailStudent.grade],
         ['Received Date',      detailStudent.receivedDate],
         ['Received Time',      detailStudent.receivedTime],
       ]
@@ -338,7 +354,10 @@ const ScannerScreen = ({ navigation }) => {
         visible={!!detailStudent}
         transparent
         animationType="slide"
-        onRequestClose={() => setDetailStudent(null)}
+        onRequestClose={() => {
+          setDetailStudent(null);
+          setDetailType(null);
+        }}
       >
         <View style={modalStyles.backdrop}>
           <View style={modalStyles.sheet}>
@@ -346,13 +365,27 @@ const ScannerScreen = ({ navigation }) => {
             {/* Header */}
             <View style={modalStyles.header}>
               <View style={modalStyles.headerIconWrap}>
-                <MaterialCommunityIcons name="check-circle" size={26} color={COLORS.success} />
+                <MaterialCommunityIcons 
+                  name={detailType === 'duplicate' ? 'alert-circle' : 'check-circle'} 
+                  size={26} 
+                  color={detailType === 'duplicate' ? COLORS.error : COLORS.success} 
+                />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={modalStyles.headerTitle}>Certificate Received</Text>
-                <Text style={modalStyles.headerSub}>Scan recorded · Remark updated</Text>
+                <Text style={modalStyles.headerTitle}>
+                  {detailType === 'duplicate' ? 'Duplicate Scan' : 'Certificate Received'}
+                </Text>
+                <Text style={modalStyles.headerSub}>
+                  {detailType === 'duplicate' ? 'Already scanned previously' : 'Scan recorded · Remark updated'}
+                </Text>
               </View>
-              <TouchableOpacity style={modalStyles.closeBtn} onPress={() => setDetailStudent(null)}>
+              <TouchableOpacity 
+                style={modalStyles.closeBtn} 
+                onPress={() => {
+                  setDetailStudent(null);
+                  setDetailType(null);
+                }}
+              >
                 <MaterialCommunityIcons name="close" size={20} color={COLORS.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -425,10 +458,15 @@ const ScannerScreen = ({ navigation }) => {
             {/* Done button */}
             <TouchableOpacity
               style={modalStyles.doneBtn}
-              onPress={() => setDetailStudent(null)}
+              onPress={() => {
+                setDetailStudent(null);
+                setDetailType(null);
+              }}
             >
               <MaterialCommunityIcons name="check" size={18} color={COLORS.white} />
-              <Text style={modalStyles.doneBtnText}>Done — Continue Scanning</Text>
+              <Text style={modalStyles.doneBtnText}>
+                {detailType === 'duplicate' ? 'Got it — Continue Scanning' : 'Done — Continue Scanning'}
+              </Text>
             </TouchableOpacity>
 
           </View>
