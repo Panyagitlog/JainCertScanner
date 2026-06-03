@@ -28,8 +28,11 @@ const ScannerScreen = ({ navigation }) => {
   const [flashOn, setFlashOn]           = useState(false);
   const [lastResult, setLastResult]     = useState(null);
   const [detailStudent, setDetailStudent] = useState(null); // shown in bottom-sheet modal
+  const [testedCodes, setTestedCodes] = useState([]); // recent scanned codes with status
+  const [testedModalVisible, setTestedModalVisible] = useState(false);
 
-  const { students, markReceived, incrementScanned, incrementDuplicate } = useApp();
+  // ✅ OPTIMIZATION: Destructure scannedCount and lastScanned from global application context
+  const { students, scannedCount, markReceived, incrementScanned, incrementDuplicate, lastScanned, setLastScanned } = useApp();
 
   const cooldown     = useRef(false);
   const fadeAnim     = useRef(new Animated.Value(0)).current;
@@ -45,7 +48,7 @@ const ScannerScreen = ({ navigation }) => {
     );
     loop.start();
     return () => loop.stop();
-  }, []);
+  }, [scanLineAnim]);
 
   const scanLineY = scanLineAnim.interpolate({
     inputRange:  [0, 1],
@@ -55,6 +58,10 @@ const ScannerScreen = ({ navigation }) => {
   // ── Show toast + open detail modal on success ─────────────────────────────
   const showResult = useCallback(
     (type, student) => {
+      // ✅ FIX: Stop any running animations and reset tracking scale to prevent toast layout tearing
+      fadeAnim.stopAnimation();
+      fadeAnim.setValue(0);
+
       setLastResult({ type, student });
 
       if (type === 'success') {
@@ -66,7 +73,12 @@ const ScannerScreen = ({ navigation }) => {
         Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
         Animated.delay(2800),
         Animated.timing(fadeAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
-      ]).start(() => setLastResult(null));
+      ]).start(({ finished }) => {
+        // ✅ FIX: Only unmount view context if the animation finished naturally without interruption
+        if (finished) {
+          setLastResult(null);
+        }
+      });
     },
     [fadeAnim]
   );
@@ -74,7 +86,8 @@ const ScannerScreen = ({ navigation }) => {
   // ── Barcode scan handler ──────────────────────────────────────────────────
   const handleBarcodeScanned = useCallback(
     ({ data }) => {
-      if (cooldown.current || !data) return;
+      // ✅ FIX: Block background camera evaluation threads while detail view modal is active
+      if (cooldown.current || !data || !!detailStudent) return;
       cooldown.current = true;
 
       if (students.length === 0) {
@@ -90,11 +103,48 @@ const ScannerScreen = ({ navigation }) => {
         return;
       }
 
-      const { found, alreadyReceived, studentData } = markReceived(data.trim());
+      // Normalize scanned code: remove hidden chars, whitespace, line breaks, uppercase
+      const normalize = (v = '') =>
+        String(v || '')
+          .replace(/[\u200B-\u200D\uFEFF]/g, '')
+          .replace(/\r|\n|\t/g, '')
+          .replace(/\s+/g, '')
+          .trim()
+          .toUpperCase();
+
+      const scannedRaw = data;
+      const scannedCode = normalize(scannedRaw);
+
+      console.log('SCANNED:', scannedRaw);
+      console.log('NORMALIZED SCAN:', scannedCode);
+
+      // Prevent immediate duplicate scans of same value
+      if (lastScanned && String(lastScanned).toUpperCase() === scannedCode) {
+        // treat as duplicate
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Vibration.vibrate([80]);
+        incrementDuplicate();
+        showResult('duplicate', { userId: scannedCode });
+        // log tested code as duplicate
+        setTestedCodes((prev) => [{ code: scannedCode, status: 'duplicate', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
+        setTimeout(() => { cooldown.current = false; }, 1500);
+        return;
+      }
+
+      const { found, alreadyReceived, studentData } = markReceived(scannedCode);
+
+      // Log the tested code with status for user inspection
+      if (!found) {
+        setTestedCodes((prev) => [{ code: scannedCode, status: 'notfound', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
+      } else if (alreadyReceived) {
+        setTestedCodes((prev) => [{ code: scannedCode, status: 'duplicate', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
+      } else {
+        setTestedCodes((prev) => [{ code: scannedCode, status: 'success', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
+      }
 
       if (!found) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        showResult('notfound', { enrolmentNo: data });
+        showResult('notfound', { enrolmentNo: scannedCode });
       } else if (alreadyReceived) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Vibration.vibrate([100, 50, 100]);
@@ -104,12 +154,15 @@ const ScannerScreen = ({ navigation }) => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         Vibration.vibrate(200);
         incrementScanned();
+        // setLastScanned to block immediate duplicates
+        if (studentData?.userId) setLastScanned(studentData.userId);
         showResult('success', studentData);
       }
 
       setTimeout(() => { cooldown.current = false; }, 2500);
     },
-    [students, markReceived, incrementScanned, incrementDuplicate, showResult, navigation]
+    // ✅ FIX: Added detailStudent into dependencies to safely track screen layer toggles
+    [students, markReceived, incrementScanned, incrementDuplicate, showResult, navigation, detailStudent, lastScanned, setLastScanned]
   );
 
   // ── Permission states ─────────────────────────────────────────────────────
@@ -155,23 +208,10 @@ const ScannerScreen = ({ navigation }) => {
         ['User ID',            detailStudent.userId],
         ['Enrolment No',       detailStudent.enrolmentNo],
         ['Course',             detailStudent.courseName],
-        ['Course Code',        detailStudent.courseCode],
-        ['Course Start',       detailStudent.courseStartDate],
-        ['Course End',         detailStudent.courseEndDate],
+        ['Mobile Number',      detailStudent.mobileNumber],
         ['SIDH ID',            detailStudent.sidhId],
-        ['OJT Status',         detailStudent.ojtStatus],
-        ['Industry for OJT',   detailStudent.industryOJT],
-        ['Result',             detailStudent.result],
-        ['Grade',              detailStudent.grade],
-        ['Mobile',             detailStudent.mobileNumber],
-        ['Email',              detailStudent.email],
-        ["Father's Name",      detailStudent.fathersName],
-        ["Mother's Name",      detailStudent.mothersName],
-        ['Date of Birth',      detailStudent.dob],
-        ['Aadhar No',          detailStudent.aadharNo],
-        ['Remark',             detailStudent.remark],          // "Received"
-        ['Received Date',      detailStudent.receivedDate],    // DD-MM-YYYY
-        ['Received Time',      detailStudent.receivedTime],    // HH:MM:SS
+        ['Received Date',      detailStudent.receivedDate],
+        ['Received Time',      detailStudent.receivedTime],
       ]
     : [];
 
@@ -185,7 +225,7 @@ const ScannerScreen = ({ navigation }) => {
         facing="back"
         enableTorch={flashOn}
         barcodeScannerSettings={{
-          barcodeTypes: ['code128', 'qr', 'ean13', 'code39', 'pdf417'],
+          barcodeTypes: ['code128'],
         }}
         onBarcodeScanned={handleBarcodeScanned}
       />
@@ -226,7 +266,7 @@ const ScannerScreen = ({ navigation }) => {
         {/* Bottom info */}
         <View style={styles.overlayBottom}>
           <Text style={styles.scanHintText}>Align the barcode within the frame</Text>
-          <Text style={styles.scanHintSub}>Supports Code128 · QR Code · EAN13</Text>
+          <Text style={styles.scanHintSub}>Supports Code128</Text>
 
           <View style={styles.bottomStats}>
             <View style={styles.bottomStat}>
@@ -235,8 +275,9 @@ const ScannerScreen = ({ navigation }) => {
             </View>
             <View style={styles.bottomStat}>
               <MaterialCommunityIcons name="check-all" size={16} color="rgba(255,255,255,0.7)" />
+              {/* ✅ FIX: Display the pre-calculated state variable for immediate UI reactive performance */}
               <Text style={styles.bottomStatText}>
-                {students.filter((s) => s.remark === 'Received').length} Scanned
+                {scannedCount} Scanned
               </Text>
             </View>
           </View>
@@ -247,6 +288,14 @@ const ScannerScreen = ({ navigation }) => {
           >
             <MaterialCommunityIcons name="chart-bar" size={18} color={COLORS.white} />
             <Text style={styles.dashboardBtnText}>View Dashboard</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.dashboardBtn, { marginTop: 12, backgroundColor: 'rgba(255,255,255,0.08)' }]}
+            onPress={() => setTestedModalVisible(true)}
+          >
+            <MaterialCommunityIcons name="history" size={18} color={COLORS.white} />
+            <Text style={styles.dashboardBtnText}>View Tested Codes</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -307,6 +356,13 @@ const ScannerScreen = ({ navigation }) => {
                 <MaterialCommunityIcons name="close" size={20} color={COLORS.textSecondary} />
               </TouchableOpacity>
             </View>
+
+            {/* Industry for OJT - Main Title */}
+            {detailStudent && detailStudent.industryOJT && (
+              <View style={modalStyles.industryBanner}>
+                <Text style={modalStyles.industryTitle}>{detailStudent.industryOJT}</Text>
+              </View>
+            )}
 
             {/* Name card */}
             {detailStudent && (
@@ -379,13 +435,63 @@ const ScannerScreen = ({ navigation }) => {
         </View>
       </Modal>
 
+      {/* ── Tested Codes Modal ── */}
+      <Modal
+        visible={testedModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setTestedModalVisible(false)}
+      >
+        <View style={modalStyles.backdrop}>
+          <View style={modalStyles.sheet}>
+            <View style={[modalStyles.header, { borderBottomColor: '#EFEFEF' }]}>
+              <View style={modalStyles.headerIconWrap}>
+                <MaterialCommunityIcons name="history" size={26} color={COLORS.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={modalStyles.headerTitle}>Tested Codes</Text>
+                <Text style={modalStyles.headerSub}>Recent scanned values and statuses</Text>
+              </View>
+              <TouchableOpacity style={modalStyles.closeBtn} onPress={() => setTestedModalVisible(false)}>
+                <MaterialCommunityIcons name="close" size={20} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ paddingBottom: 12 }}>
+              {testedCodes.length === 0 ? (
+                <View style={{ padding: 20 }}>
+                  <Text style={{ color: COLORS.textSecondary }}>No tests yet. Scan a barcode to begin.</Text>
+                </View>
+              ) : (
+                testedCodes.map((t, i) => (
+                  <View key={`${t.code}-${i}`} style={modalStyles.testedRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={modalStyles.testedCode}>{t.code}</Text>
+                      <Text style={modalStyles.testedTime}>{t.time}</Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <View style={[modalStyles.statusBadge, t.status === 'success' ? { backgroundColor: '#E8F5E9' } : t.status === 'notfound' ? { backgroundColor: '#FFF4E5' } : { backgroundColor: '#FDECEA' }]}>
+                        <Text style={[modalStyles.statusText, t.status === 'success' ? { color: COLORS.success } : t.status === 'notfound' ? { color: '#FF8C00' } : { color: COLORS.error }]}>{t.status.toUpperCase()}</Text>
+                      </View>
+                    </View>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+
+            <TouchableOpacity style={modalStyles.doneBtn} onPress={() => setTestedModalVisible(false)}>
+              <MaterialCommunityIcons name="close" size={18} color={COLORS.white} />
+              <Text style={modalStyles.doneBtnText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
     </View>
   );
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// STYLES
-// ─────────────────────────────────────────────────────────────────────────────
+// ── STYLES ──────────────────────────────────────────────────────────────────
 const OVERLAY_COLOR    = 'rgba(0,0,0,0.65)';
 const CORNER_SIZE      = 28;
 const CORNER_THICKNESS = 4;
@@ -486,7 +592,6 @@ const modalStyles = StyleSheet.create({
     maxHeight: '90%',
   },
 
-  // ── Header ──
   header: {
     flexDirection: 'row', alignItems: 'center', gap: 12,
     marginBottom: 14, paddingBottom: 14,
@@ -505,7 +610,6 @@ const modalStyles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
   },
 
-  // ── Name card ──
   nameCard: {
     flexDirection: 'row', alignItems: 'center',
     backgroundColor: '#F0F4FF', borderRadius: 14,
@@ -526,7 +630,6 @@ const modalStyles = StyleSheet.create({
   },
   receivedBadgeText: { color: '#fff', fontSize: 11, fontWeight: '700' },
 
-  // ── Date highlight row ──
   dateRow: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
     backgroundColor: '#F0FFF4', borderRadius: 10,
@@ -534,7 +637,21 @@ const modalStyles = StyleSheet.create({
   },
   dateText: { fontSize: 13, color: COLORS.success, fontWeight: '600' },
 
-  // ── Detail rows ──
+  industryBanner: {
+    backgroundColor: COLORS.primary,
+    borderRadius: RADIUS.lg,
+    padding: 16,
+    marginBottom: 14,
+    alignItems: 'center',
+  },
+  industryTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: COLORS.white,
+    textAlign: 'center',
+    lineHeight: 28,
+  },
+
   scrollArea: { maxHeight: 340 },
   row: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start',
@@ -544,7 +661,15 @@ const modalStyles = StyleSheet.create({
   rowValue:         { fontSize: 13, fontWeight: '600', color: COLORS.text, flex: 1, textAlign: 'right' },
   rowValueReceived: { color: COLORS.success },
 
-  // ── Done button ──
+  testedRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingVertical: 12, paddingHorizontal: 6, borderBottomWidth: 1, borderBottomColor: '#F3F3F3',
+  },
+  testedCode: { fontSize: 14, fontWeight: '700', color: COLORS.text },
+  testedTime: { fontSize: 12, color: COLORS.textSecondary, marginTop: 4 },
+  statusBadge: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 12 },
+  statusText: { fontSize: 12, fontWeight: '700' },
+
   doneBtn: {
     marginTop: 16,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,

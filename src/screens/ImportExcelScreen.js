@@ -211,6 +211,26 @@ const ImportExcelScreen = ({ navigation }) => {
           </View>
         )}
 
+        {/* DEBUG: Show first few students */}
+        {students.length > 0 && (
+          <View style={styles.debugCard}>
+            <Text style={styles.debugTitle}>
+              <MaterialCommunityIcons name="bug" size={16} color={COLORS.primary} /> Sample Student IDs
+            </Text>
+            <Text style={styles.debugSubtitle}>First 5 students showing userId, enrolmentNo, sidhId</Text>
+            {students.slice(0, 5).map((s, i) => (
+              <View key={i} style={styles.debugStudentRow}>
+                <Text style={styles.debugStudentName} numberOfLines={1}>{s.studentName || '(no name)'}</Text>
+                <View style={styles.debugIdRow}>
+                  {s.userId && <Text style={styles.debugId}>userId: <Text style={styles.debugIdValue}>{s.userId}</Text></Text>}
+                  {s.enrolmentNo && <Text style={styles.debugId}>enr: <Text style={styles.debugIdValue}>{s.enrolmentNo}</Text></Text>}
+                  {s.sidhId && <Text style={styles.debugId}>sidh: <Text style={styles.debugIdValue}>{s.sidhId}</Text></Text>}
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+
         {/* Column Format Guide */}
         <View style={styles.formatCard}>
           <Text style={styles.formatTitle}>
@@ -337,6 +357,22 @@ const styles = StyleSheet.create({
   },
   exportBtn: { backgroundColor: COLORS.accentLight },
   actionBtnText: { color: COLORS.white, fontSize: 13, fontWeight: '600' },
+
+  debugCard: {
+    backgroundColor: '#F5F5F5',
+    borderRadius: RADIUS.lg,
+    padding: 14,
+    marginBottom: 16,
+    borderLeftWidth: 4,
+    borderLeftColor: COLORS.primary,
+  },
+  debugTitle: { fontSize: 14, fontWeight: '700', color: COLORS.text, marginBottom: 4 },
+  debugSubtitle: { fontSize: 12, color: COLORS.textSecondary, marginBottom: 10 },
+  debugStudentRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#E0E0E0' },
+  debugStudentName: { fontSize: 13, fontWeight: '600', color: COLORS.text, marginBottom: 4 },
+  debugIdRow: { gap: 8, flexWrap: 'wrap' },
+  debugId: { fontSize: 11, color: COLORS.textSecondary, fontFamily: 'monospace' },
+  debugIdValue: { fontSize: 11, color: COLORS.primary, fontWeight: '700', fontFamily: 'monospace' },
 
   formatCard: {
     backgroundColor: COLORS.white,
