@@ -9,15 +9,13 @@
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#1565C0"
+      "backgroundColor": "#FFFFFF"
     },
     "android": {
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#1565C0"
-      },
-      "package": "com.jaincertscanner.app",
+        "backgroundColor": "#FFFFFF"},"package": "com.jaincertscanner.app",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.VIBRATE"
@@ -55,3 +53,4 @@
     }
   }
 }
+
