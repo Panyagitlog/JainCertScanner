@@ -13,20 +13,23 @@ import * as DocumentPicker from 'expo-document-picker';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
-import { parseExcelFile } from '../utils/excelHelper';
-import { exportToExcel } from '../utils/excelHelper';
+import { getDatabase } from '../database/database';
+import { listAllStudents } from '../database/studentsRepository';
+import { parseExcelFile, validateStudentRows, exportToExcel } from '../utils/excelHelper';
 import { COLORS, SHADOW, RADIUS } from '../utils/theme';
 
 const ImportExcelScreen = ({ navigation }) => {
-  const { importStudents, students, fileName, totalImported, totalScanned } = useApp();
+  const { importStudents, fileName, totalImported, totalScanned } = useApp();
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [importStatus, setImportStatus] = useState(null);
+  const [pendingImport, setPendingImport] = useState(null);
 
   const handleImport = async () => {
     try {
       setLoading(true);
       setImportStatus(null);
+      setPendingImport(null);
 
       const result = await DocumentPicker.getDocumentAsync({
         type: [
@@ -57,31 +60,70 @@ const ImportExcelScreen = ({ navigation }) => {
         return;
       }
 
-      importStudents(parsed.data, asset.name);
+      const validation = validateStudentRows(parsed.data);
+      if (validation.validRows === 0) {
+        setImportStatus({ type: 'error', message: 'No rows contain a usable barcode identifier.' });
+        return;
+      }
+      setPendingImport({ data: parsed.data, name: asset.name, validation });
       setImportStatus({
-        type: 'success',
-        message: `Successfully imported ${parsed.data.length} student records from "${asset.name}"`,
+        type: 'preview',
+        message: `${validation.totalRows} rows detected · ${validation.validRows} valid · ${validation.duplicateRows} duplicates · ${validation.missingIdRows} missing IDs`,
       });
-    } catch (err) {
-      setImportStatus({ type: 'error', message: `Error: ${err.message}` });
+    } catch {
+      setImportStatus({ type: 'error', message: 'The selected workbook could not be imported.' });
     } finally {
       setLoading(false);
     }
   };
 
+  const confirmImport = () => {
+    if (!pendingImport) return;
+    Alert.alert(
+      'Import student records?',
+      'Existing records will be updated by User ID. Received certificate statuses will be preserved.',
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => setPendingImport(null) },
+        {
+          text: 'Import',
+          onPress: async () => {
+            try {
+              setLoading(true);
+              const summary = await importStudents(pendingImport.data, pendingImport.name);
+              setImportStatus({
+                type: 'success',
+                message: `Imported ${summary.successfulRows} records. ${summary.duplicateRows} duplicates and ${summary.failedRows} invalid rows were skipped.`,
+              });
+              setPendingImport(null);
+            } catch {
+              setImportStatus({
+                type: 'error',
+                message: 'Import failed safely. The database transaction was rolled back.',
+              });
+            } finally {
+              setLoading(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const handleExport = async () => {
-    if (students.length === 0) {
+    if (totalImported === 0) {
       Alert.alert('No Data', 'Please import student data first before exporting.');
       return;
     }
     try {
       setExporting(true);
-      const result = await exportToExcel(students, fileName);
+      const database = await getDatabase();
+      const allStudents = await listAllStudents(database);
+      const result = await exportToExcel(allStudents, fileName);
       if (!result.success) {
         Alert.alert('Export Failed', result.error);
       }
-    } catch (err) {
-      Alert.alert('Export Error', err.message);
+    } catch {
+      Alert.alert('Export Error', 'Student records could not be read for export.');
     } finally {
       setExporting(false);
     }
@@ -151,23 +193,54 @@ const ImportExcelScreen = ({ navigation }) => {
           <View
             style={[
               styles.statusCard,
-              importStatus.type === 'success' ? styles.statusSuccess : styles.statusError,
+              importStatus.type === 'success'
+                ? styles.statusSuccess
+                : importStatus.type === 'preview'
+                  ? styles.statusPreview
+                  : styles.statusError,
             ]}
           >
             <MaterialCommunityIcons
-              name={importStatus.type === 'success' ? 'check-circle' : 'alert-circle'}
+              name={importStatus.type === 'success' ? 'check-circle' : importStatus.type === 'preview' ? 'clipboard-check' : 'alert-circle'}
               size={22}
-              color={importStatus.type === 'success' ? COLORS.success : COLORS.error}
+              color={importStatus.type === 'success' ? COLORS.success : importStatus.type === 'preview' ? COLORS.primary : COLORS.error}
             />
             <Text
               style={[
                 styles.statusText,
-                { color: importStatus.type === 'success' ? COLORS.success : COLORS.error },
+                { color: importStatus.type === 'success' ? COLORS.success : importStatus.type === 'preview' ? COLORS.primary : COLORS.error },
               ]}
             >
               {importStatus.message}
             </Text>
           </View>
+        )}
+
+        {pendingImport && (
+          <>
+            {pendingImport.validation.issues.length > 0 && (
+              <View style={styles.issueCard}>
+                <Text style={styles.issueTitle}>Import issues</Text>
+                {pendingImport.validation.issues.map((issue) => (
+                  <Text key={issue} style={styles.issueText}>{issue}</Text>
+                ))}
+                {pendingImport.validation.totalRows - pendingImport.validation.issues.length > 0 &&
+                  pendingImport.validation.issues.length === 20 && (
+                    <Text style={styles.issueText}>Additional issues are not shown.</Text>
+                  )}
+              </View>
+            )}
+            <TouchableOpacity
+              style={styles.confirmImportBtn}
+              disabled={loading}
+              onPress={confirmImport}
+              accessibilityRole="button"
+              accessibilityLabel={`Import ${pendingImport.validation.validRows} valid student rows`}
+            >
+              <MaterialCommunityIcons name="database-import" size={20} color={COLORS.white} />
+              <Text style={styles.importBtnText}>Review and Import {pendingImport.validation.validRows} Records</Text>
+            </TouchableOpacity>
+          </>
         )}
 
         {/* Current File Info */}
@@ -208,26 +281,6 @@ const ImportExcelScreen = ({ navigation }) => {
                 </Text>
               </TouchableOpacity>
             </View>
-          </View>
-        )}
-
-        {/* DEBUG: Show first few students */}
-        {students.length > 0 && (
-          <View style={styles.debugCard}>
-            <Text style={styles.debugTitle}>
-              <MaterialCommunityIcons name="bug" size={16} color={COLORS.primary} /> Sample Student IDs
-            </Text>
-            <Text style={styles.debugSubtitle}>First 5 students showing userId, enrolmentNo, sidhId</Text>
-            {students.slice(0, 5).map((s, i) => (
-              <View key={i} style={styles.debugStudentRow}>
-                <Text style={styles.debugStudentName} numberOfLines={1}>{s.studentName || '(no name)'}</Text>
-                <View style={styles.debugIdRow}>
-                  {s.userId && <Text style={styles.debugId}>userId: <Text style={styles.debugIdValue}>{s.userId}</Text></Text>}
-                  {s.enrolmentNo && <Text style={styles.debugId}>enr: <Text style={styles.debugIdValue}>{s.enrolmentNo}</Text></Text>}
-                  {s.sidhId && <Text style={styles.debugId}>sidh: <Text style={styles.debugIdValue}>{s.sidhId}</Text></Text>}
-                </View>
-              </View>
-            ))}
           </View>
         )}
 
@@ -321,7 +374,26 @@ const styles = StyleSheet.create({
   },
   statusSuccess: { backgroundColor: COLORS.successLight },
   statusError: { backgroundColor: COLORS.errorLight },
+  statusPreview: { backgroundColor: COLORS.accentLight },
   statusText: { flex: 1, fontSize: 14, lineHeight: 20, fontWeight: '500' },
+  confirmImportBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 14,
+    marginBottom: 16,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.primary,
+  },
+  issueCard: {
+    padding: 14,
+    marginBottom: 12,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.warningLight,
+  },
+  issueTitle: { marginBottom: 6, color: COLORS.text, fontWeight: '700' },
+  issueText: { marginTop: 3, color: COLORS.textSecondary, fontSize: 12 },
 
   fileInfoCard: {
     backgroundColor: COLORS.white,
@@ -357,22 +429,6 @@ const styles = StyleSheet.create({
   },
   exportBtn: { backgroundColor: COLORS.accentLight },
   actionBtnText: { color: COLORS.white, fontSize: 13, fontWeight: '600' },
-
-  debugCard: {
-    backgroundColor: '#F5F5F5',
-    borderRadius: RADIUS.lg,
-    padding: 14,
-    marginBottom: 16,
-    borderLeftWidth: 4,
-    borderLeftColor: COLORS.primary,
-  },
-  debugTitle: { fontSize: 14, fontWeight: '700', color: COLORS.text, marginBottom: 4 },
-  debugSubtitle: { fontSize: 12, color: COLORS.textSecondary, marginBottom: 10 },
-  debugStudentRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#E0E0E0' },
-  debugStudentName: { fontSize: 13, fontWeight: '600', color: COLORS.text, marginBottom: 4 },
-  debugIdRow: { gap: 8, flexWrap: 'wrap' },
-  debugId: { fontSize: 11, color: COLORS.textSecondary, fontFamily: 'monospace' },
-  debugIdValue: { fontSize: 11, color: COLORS.primary, fontWeight: '700', fontFamily: 'monospace' },
 
   formatCard: {
     backgroundColor: COLORS.white,

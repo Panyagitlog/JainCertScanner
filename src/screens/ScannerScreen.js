@@ -12,16 +12,27 @@ import {
   ActivityIndicator,
   Modal,
   ScrollView,
+  TextInput,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import { useApp } from '../context/AppContext';
 import { COLORS, RADIUS } from '../utils/theme';
+import { maskEmail, maskMobileNumber } from '../utils/privacy';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 const SCAN_BOX_SIZE = SCREEN_W * 0.7;
+
+const provideHapticFeedback = async (feedbackType) => {
+  try {
+    await Haptics.notificationAsync(feedbackType);
+  } catch (error) {
+    if (__DEV__) console.warn('Haptic feedback is unavailable', error);
+  }
+};
 
 const ScannerScreen = ({ navigation }) => {
   const [permission, requestPermission] = useCameraPermissions();
@@ -29,13 +40,14 @@ const ScannerScreen = ({ navigation }) => {
   const [lastResult, setLastResult]     = useState(null);
   const [detailStudent, setDetailStudent] = useState(null); // shown in bottom-sheet modal
   const [detailType, setDetailType] = useState(null); // 'success' or 'duplicate'
-  const [testedCodes, setTestedCodes] = useState([]); // recent scanned codes with status
-  const [testedModalVisible, setTestedModalVisible] = useState(false);
+  const [manualBarcode, setManualBarcode] = useState('');
+  const [continuousMode, setContinuousMode] = useState(true);
+  const isFocused = useIsFocused();
 
-  // ✅ OPTIMIZATION: Destructure scannedCount and lastScanned from global application context
-  const { students, scannedCount, markReceived, incrementScanned, incrementDuplicate, lastScanned, setLastScanned } = useApp();
+  const { totalImported, scannedCount, markReceived, undoLastScan } = useApp();
 
   const cooldown     = useRef(false);
+  const cooldownTimer = useRef(null);
   const fadeAnim     = useRef(new Animated.Value(0)).current;
   const scanLineAnim = useRef(new Animated.Value(0)).current;
 
@@ -48,8 +60,12 @@ const ScannerScreen = ({ navigation }) => {
       ])
     );
     loop.start();
-    return () => loop.stop();
-  }, [scanLineAnim]);
+    return () => {
+      loop.stop();
+      fadeAnim.stopAnimation();
+      if (cooldownTimer.current) clearTimeout(cooldownTimer.current);
+    };
+  }, [fadeAnim, scanLineAnim]);
 
   const scanLineY = scanLineAnim.interpolate({
     inputRange:  [0, 1],
@@ -65,8 +81,7 @@ const ScannerScreen = ({ navigation }) => {
 
       setLastResult({ type, student });
 
-      if (type === 'success' || type === 'duplicate') {
-        // Open full detail popup for successful scans and duplicate scans
+      if (!continuousMode && (type === 'success' || type === 'duplicate')) {
         setDetailStudent(student);
         setDetailType(type);
       }
@@ -82,17 +97,16 @@ const ScannerScreen = ({ navigation }) => {
         }
       });
     },
-    [fadeAnim]
+    [continuousMode, fadeAnim]
   );
 
   // ── Barcode scan handler ──────────────────────────────────────────────────
   const handleBarcodeScanned = useCallback(
-    ({ data }) => {
-      // ✅ FIX: Block background camera evaluation threads while detail view modal is active
-      if (cooldown.current || !data || !!detailStudent) return;
+    async ({ data }) => {
+      if (cooldown.current || !data || (detailStudent && !continuousMode)) return;
       cooldown.current = true;
 
-      if (students.length === 0) {
+      if (totalImported === 0) {
         Alert.alert(
           'No Data',
           'Please import student Excel data first before scanning.',
@@ -101,74 +115,42 @@ const ScannerScreen = ({ navigation }) => {
             { text: 'OK' },
           ]
         );
-        setTimeout(() => { cooldown.current = false; }, 2000);
+        cooldownTimer.current = setTimeout(() => { cooldown.current = false; }, 2000);
         return;
       }
 
-      // Normalize scanned code: remove hidden chars, whitespace, line breaks, uppercase
-      const normalize = (v = '') =>
-        String(v || '')
-          .replace(/[\u200B-\u200D\uFEFF]/g, '')
-          .replace(/\r|\n|\t/g, '')
-          .replace(/\s+/g, '')
-          .trim()
-          .toUpperCase();
+      try {
+        const result = await markReceived(data);
+        const resultTypes = {
+          SUCCESS: 'success',
+          DUPLICATE: 'duplicate',
+          NOT_FOUND: 'notfound',
+          INVALID: 'invalid',
+        };
+        const type = resultTypes[result.status] || 'invalid';
+        const fallbackStudent = result.student || { enrolmentNo: String(data) };
 
-      const scannedRaw = data;
-      const scannedCode = normalize(scannedRaw);
+        if (type === 'success') {
+          await provideHapticFeedback(Haptics.NotificationFeedbackType.Success);
+          Vibration.vibrate(100);
+        } else if (type === 'duplicate') {
+          await provideHapticFeedback(Haptics.NotificationFeedbackType.Error);
+          Vibration.vibrate([100, 50, 100]);
+        } else {
+          await provideHapticFeedback(Haptics.NotificationFeedbackType.Warning);
+        }
 
-      console.log('SCANNED:', scannedRaw);
-      console.log('NORMALIZED SCAN:', scannedCode);
-
-      // Prevent immediate duplicate scans of same value
-      if (lastScanned && String(lastScanned).toUpperCase() === scannedCode) {
-        // treat as duplicate - but still look up full student data to display
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        Vibration.vibrate([80]);
-        incrementDuplicate();
-        
-        // Look up the student data for this code to show full details
-        const { found, studentData } = markReceived(scannedCode);
-        showResult('duplicate', found ? studentData : { userId: scannedCode });
-        
-        // log tested code as duplicate
-        setTestedCodes((prev) => [{ code: scannedCode, status: 'duplicate', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
-        setTimeout(() => { cooldown.current = false; }, 1500);
-        return;
+        showResult(type, fallbackStudent);
+        if (type === 'success') {
+          setLastResult((current) => current && { ...current, scanId: result.scanId });
+        }
+      } catch {
+        Alert.alert('Scan could not be saved', 'No changes were made. Please try scanning again.');
+      } finally {
+        cooldownTimer.current = setTimeout(() => { cooldown.current = false; }, 1200);
       }
-
-      const { found, alreadyReceived, studentData } = markReceived(scannedCode);
-
-      // Log the tested code with status for user inspection
-      if (!found) {
-        setTestedCodes((prev) => [{ code: scannedCode, status: 'notfound', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
-      } else if (alreadyReceived) {
-        setTestedCodes((prev) => [{ code: scannedCode, status: 'duplicate', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
-      } else {
-        setTestedCodes((prev) => [{ code: scannedCode, status: 'success', time: new Date().toLocaleTimeString() }, ...prev].slice(0, 200));
-      }
-
-      if (!found) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        showResult('notfound', { enrolmentNo: scannedCode });
-      } else if (alreadyReceived) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        Vibration.vibrate([100, 50, 100]);
-        incrementDuplicate();
-        showResult('duplicate', studentData);
-      } else {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        Vibration.vibrate(200);
-        incrementScanned();
-        // setLastScanned to block immediate duplicates
-        if (studentData?.userId) setLastScanned(studentData.userId);
-        showResult('success', studentData);
-      }
-
-      setTimeout(() => { cooldown.current = false; }, 2500);
     },
-    // ✅ FIX: Added detailStudent into dependencies to safely track screen layer toggles
-    [students, markReceived, incrementScanned, incrementDuplicate, showResult, navigation, detailStudent, lastScanned, setLastScanned]
+    [totalImported, markReceived, showResult, navigation, detailStudent, continuousMode]
   );
 
   // ── Permission states ─────────────────────────────────────────────────────
@@ -199,12 +181,14 @@ const ScannerScreen = ({ navigation }) => {
   }
 
   // ── Toast config ──────────────────────────────────────────────────────────
-  const resultColors   = { success: COLORS.success, duplicate: COLORS.error, notfound: COLORS.warning };
-  const resultIcons    = { success: 'check-circle', duplicate: 'alert-circle', notfound: 'help-circle' };
+  const resultColors   = { success: COLORS.success, duplicate: COLORS.error, notfound: COLORS.warning, invalid: COLORS.error, undone: COLORS.primary };
+  const resultIcons    = { success: 'check-circle', duplicate: 'alert-circle', notfound: 'help-circle', invalid: 'alert-circle', undone: 'undo' };
   const resultMessages = {
     success:   'Certificate Received Successfully!',
     duplicate: 'Already Received — Duplicate Scan',
     notfound:  'No Record Found for this Barcode',
+    invalid:   'Invalid or ambiguous barcode',
+    undone:    'Last scan successfully undone',
   };
 
   // ── All detail rows shown in modal ────────────────────────────────────────
@@ -216,12 +200,9 @@ const ScannerScreen = ({ navigation }) => {
         ['Enrolment No',       detailStudent.enrolmentNo],
         ['Course',             detailStudent.courseName],
         ['Course Code',        detailStudent.courseCode],
-        ['Mobile Number',      detailStudent.mobileNumber],
-        ['Email',              detailStudent.email],
+        ['Mobile Number',      maskMobileNumber(detailStudent.mobileNumber)],
+        ['Email',              maskEmail(detailStudent.email)],
         ['SIDH ID',            detailStudent.sidhId],
-        ['Date of Birth',      detailStudent.dob],
-        ['Father\'s Name',     detailStudent.fathersName],
-        ['Mother\'s Name',     detailStudent.mothersName],
         ['Aadhar No',          detailStudent.aadharNo],
         ['OJT Status',         detailStudent.ojtStatus],
         ['Result',             detailStudent.result],
@@ -236,15 +217,19 @@ const ScannerScreen = ({ navigation }) => {
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
 
-      <CameraView
-        style={StyleSheet.absoluteFill}
-        facing="back"
-        enableTorch={flashOn}
-        barcodeScannerSettings={{
-          barcodeTypes: ['code128'],
-        }}
-        onBarcodeScanned={handleBarcodeScanned}
-      />
+      {isFocused ? (
+        <CameraView
+          style={StyleSheet.absoluteFill}
+          facing="back"
+          enableTorch={flashOn}
+          barcodeScannerSettings={{
+            barcodeTypes: ['code128', 'qr', 'ean13', 'ean8', 'code39', 'code93', 'upc_a', 'upc_e', 'pdf417', 'aztec', 'datamatrix'],
+          }}
+          onBarcodeScanned={detailStudent && !continuousMode ? undefined : handleBarcodeScanned}
+        />
+      ) : (
+        <View style={StyleSheet.absoluteFill} />
+      )}
 
       {/* ── Overlay ── */}
       <View style={styles.overlay}>
@@ -282,12 +267,49 @@ const ScannerScreen = ({ navigation }) => {
         {/* Bottom info */}
         <View style={styles.overlayBottom}>
           <Text style={styles.scanHintText}>Align the barcode within the frame</Text>
-          <Text style={styles.scanHintSub}>Supports Code128</Text>
+          <Text style={styles.scanHintSub}>Code128 · QR · EAN · PDF417</Text>
+
+          <TouchableOpacity
+            style={styles.modeToggle}
+            onPress={() => setContinuousMode((enabled) => !enabled)}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: continuousMode }}
+            accessibilityLabel="Continuous scanning mode"
+          >
+            <MaterialCommunityIcons name={continuousMode ? 'repeat' : 'numeric-1-box-outline'} size={18} color={COLORS.white} />
+            <Text style={styles.modeToggleText}>
+              {continuousMode ? 'Continuous mode' : 'Single scan mode'}
+            </Text>
+          </TouchableOpacity>
+
+          <View style={styles.manualScanRow}>
+            <TextInput
+              style={styles.manualScanInput}
+              value={manualBarcode}
+              onChangeText={setManualBarcode}
+              placeholder="Enter barcode manually"
+              placeholderTextColor="rgba(255,255,255,0.65)"
+              autoCapitalize="characters"
+              autoCorrect={false}
+              returnKeyType="done"
+              onSubmitEditing={() => handleBarcodeScanned({ data: manualBarcode })}
+              accessibilityLabel="Manual barcode entry"
+            />
+            <TouchableOpacity
+              style={styles.manualScanButton}
+              onPress={() => handleBarcodeScanned({ data: manualBarcode })}
+              disabled={!manualBarcode.trim() || cooldown.current}
+              accessibilityRole="button"
+              accessibilityLabel="Submit barcode"
+            >
+              <MaterialCommunityIcons name="arrow-right" size={22} color={COLORS.white} />
+            </TouchableOpacity>
+          </View>
 
           <View style={styles.bottomStats}>
             <View style={styles.bottomStat}>
               <MaterialCommunityIcons name="database" size={16} color="rgba(255,255,255,0.7)" />
-              <Text style={styles.bottomStatText}>{students.length} Records Loaded</Text>
+              <Text style={styles.bottomStatText}>{totalImported} Records Loaded</Text>
             </View>
             <View style={styles.bottomStat}>
               <MaterialCommunityIcons name="check-all" size={16} color="rgba(255,255,255,0.7)" />
@@ -308,10 +330,10 @@ const ScannerScreen = ({ navigation }) => {
 
           <TouchableOpacity
             style={[styles.dashboardBtn, { marginTop: 12, backgroundColor: 'rgba(255,255,255,0.08)' }]}
-            onPress={() => setTestedModalVisible(true)}
+            onPress={() => navigation.navigate('ScanHistory')}
           >
             <MaterialCommunityIcons name="history" size={18} color={COLORS.white} />
-            <Text style={styles.dashboardBtnText}>View Tested Codes</Text>
+            <Text style={styles.dashboardBtnText}>View Scan History</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -345,6 +367,30 @@ const ScannerScreen = ({ navigation }) => {
                 Value: {lastResult.student?.enrolmentNo}
               </Text>
             )}
+            {lastResult.type === 'success' && lastResult.scanId ? (
+              <TouchableOpacity
+                style={styles.undoButton}
+                onPress={async () => {
+                  try {
+                    const undone = await undoLastScan(lastResult.scanId);
+                    if (!undone) {
+                      Alert.alert('Undo unavailable', 'This scan can no longer be safely undone.');
+                      return;
+                    }
+                    setDetailStudent(null);
+                    setDetailType(null);
+                    showResult('undone', lastResult.student);
+                  } catch {
+                    Alert.alert('Undo failed', 'The saved scan was not changed.');
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Undo the most recent successful scan"
+              >
+                <MaterialCommunityIcons name="undo" size={16} color={COLORS.white} />
+                <Text style={styles.undoButtonText}>UNDO</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         </Animated.View>
       )}
@@ -473,58 +519,6 @@ const ScannerScreen = ({ navigation }) => {
         </View>
       </Modal>
 
-      {/* ── Tested Codes Modal ── */}
-      <Modal
-        visible={testedModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setTestedModalVisible(false)}
-      >
-        <View style={modalStyles.backdrop}>
-          <View style={modalStyles.sheet}>
-            <View style={[modalStyles.header, { borderBottomColor: '#EFEFEF' }]}>
-              <View style={modalStyles.headerIconWrap}>
-                <MaterialCommunityIcons name="history" size={26} color={COLORS.primary} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={modalStyles.headerTitle}>Tested Codes</Text>
-                <Text style={modalStyles.headerSub}>Recent scanned values and statuses</Text>
-              </View>
-              <TouchableOpacity style={modalStyles.closeBtn} onPress={() => setTestedModalVisible(false)}>
-                <MaterialCommunityIcons name="close" size={20} color={COLORS.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ paddingBottom: 12 }}>
-              {testedCodes.length === 0 ? (
-                <View style={{ padding: 20 }}>
-                  <Text style={{ color: COLORS.textSecondary }}>No tests yet. Scan a barcode to begin.</Text>
-                </View>
-              ) : (
-                testedCodes.map((t, i) => (
-                  <View key={`${t.code}-${i}`} style={modalStyles.testedRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={modalStyles.testedCode}>{t.code}</Text>
-                      <Text style={modalStyles.testedTime}>{t.time}</Text>
-                    </View>
-                    <View style={{ alignItems: 'flex-end' }}>
-                      <View style={[modalStyles.statusBadge, t.status === 'success' ? { backgroundColor: '#E8F5E9' } : t.status === 'notfound' ? { backgroundColor: '#FFF4E5' } : { backgroundColor: '#FDECEA' }]}>
-                        <Text style={[modalStyles.statusText, t.status === 'success' ? { color: COLORS.success } : t.status === 'notfound' ? { color: '#FF8C00' } : { color: COLORS.error }]}>{t.status.toUpperCase()}</Text>
-                      </View>
-                    </View>
-                  </View>
-                ))
-              )}
-            </ScrollView>
-
-            <TouchableOpacity style={modalStyles.doneBtn} onPress={() => setTestedModalVisible(false)}>
-              <MaterialCommunityIcons name="close" size={18} color={COLORS.white} />
-              <Text style={modalStyles.doneBtnText}>Close</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
     </View>
   );
 };
@@ -582,10 +576,25 @@ const styles = StyleSheet.create({
     alignItems: 'center', paddingTop: 20, paddingBottom: 32, paddingHorizontal: 24,
   },
   scanHintText: { color: COLORS.white, fontSize: 15, fontWeight: '600', marginBottom: 4 },
-  scanHintSub:  { color: 'rgba(255,255,255,0.6)', fontSize: 12, marginBottom: 20 },
+  scanHintSub:  { color: 'rgba(255,255,255,0.6)', fontSize: 12, marginBottom: 10 },
+  modeToggle: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    paddingVertical: 8, paddingHorizontal: 14, marginBottom: 10,
+    borderRadius: RADIUS.full, backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  modeToggleText: { color: COLORS.white, fontSize: 13, fontWeight: '600' },
+  manualScanRow: { flexDirection: 'row', width: '100%', gap: 8, marginBottom: 12 },
+  manualScanInput: {
+    flex: 1, height: 44, paddingHorizontal: 14, borderRadius: RADIUS.md,
+    color: COLORS.white, backgroundColor: 'rgba(255,255,255,0.14)',
+  },
+  manualScanButton: {
+    width: 44, height: 44, alignItems: 'center', justifyContent: 'center',
+    borderRadius: RADIUS.md, backgroundColor: COLORS.primary,
+  },
 
   bottomStats: {
-    flexDirection: 'row', gap: 20, marginBottom: 20,
+    flexDirection: 'row', gap: 20, marginBottom: 10,
     backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: RADIUS.md,
     paddingVertical: 10, paddingHorizontal: 20,
   },
@@ -599,6 +608,12 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)',
   },
   dashboardBtnText: { color: COLORS.white, fontSize: 14, fontWeight: '600' },
+  undoButton: {
+    flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 5,
+    marginTop: 8, paddingHorizontal: 10, paddingVertical: 6,
+    borderRadius: RADIUS.full, backgroundColor: COLORS.primary,
+  },
+  undoButtonText: { color: COLORS.white, fontWeight: '700', fontSize: 12 },
 
   resultToast: {
     position: 'absolute', bottom: 100, left: 16, right: 16,

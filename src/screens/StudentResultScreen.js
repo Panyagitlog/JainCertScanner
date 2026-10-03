@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -11,26 +11,71 @@ import {
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { useApp } from '../context/AppContext';
+import { getDatabase } from '../database/database';
+import { searchStudents } from '../database/studentsRepository';
 import { COLORS, SHADOW, RADIUS } from '../utils/theme';
+import { maskEmail, maskMobileNumber } from '../utils/privacy';
 
 const StudentResultScreen = ({ navigation }) => {
-  const { students } = useApp();
+  const { totalImported } = useApp();
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState(null);
+  const [records, setRecords] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const [error, setError] = useState(null);
+  const offset = useRef(0);
+  const hasMoreRef = useRef(true);
+  const loadingMoreRef = useRef(false);
+  const requestId = useRef(0);
 
-  const filtered = search.trim()
-    ? students.filter((s) => {
-        const q = search.toLowerCase();
-        return (
-          s.studentName.toLowerCase().includes(q) ||
-          s.enrolmentNo.toLowerCase().includes(q) ||
-          s.sidhId.toLowerCase().includes(q) ||
-          s.courseName.toLowerCase().includes(q) ||
-          s.institutionalClient.toLowerCase().includes(q)
-        );
-      })
-    : students.slice(0, 50);
+  const loadPage = useCallback(async (reset, activeRequest) => {
+    if (!reset && (!hasMoreRef.current || loadingMoreRef.current)) return;
+    if (!reset) {
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+    }
+    try {
+      const database = await getDatabase();
+      const pageOffset = reset ? 0 : offset.current;
+      const page = await searchStudents(database, search, 'ALL', 50, pageOffset);
+      if (activeRequest !== requestId.current) return;
+      setRecords((current) => reset ? page : [...current, ...page]);
+      offset.current = pageOffset + page.length;
+      hasMoreRef.current = page.length === 50;
+      setHasMore(hasMoreRef.current);
+      setError(null);
+    } catch {
+      if (activeRequest === requestId.current) {
+        setError('Student records could not be loaded. Please retry.');
+      }
+    } finally {
+      if (activeRequest === requestId.current) {
+        loadingMoreRef.current = false;
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    }
+  }, [search]);
+
+  useFocusEffect(useCallback(() => {
+    const activeRequest = ++requestId.current;
+    setLoading(true);
+    setError(null);
+    setRecords([]);
+    offset.current = 0;
+    hasMoreRef.current = true;
+    setHasMore(true);
+    const timer = setTimeout(() => loadPage(true, activeRequest), 250);
+    return () => clearTimeout(timer);
+  }, [loadPage]));
+
+  const loadMore = () => {
+    if (!loading && hasMore) loadPage(false, requestId.current);
+  };
 
   const renderItem = ({ item }) => (
     <TouchableOpacity
@@ -92,7 +137,7 @@ const StudentResultScreen = ({ navigation }) => {
           <MaterialCommunityIcons name="magnify" size={20} color={COLORS.textSecondary} />
           <TextInput
             style={styles.searchInput}
-            placeholder="Search name, enrolment no, SIDH ID..."
+            placeholder="Search name, ID, mobile, company, or course..."
             placeholderTextColor={COLORS.textLight}
             value={search}
             onChangeText={setSearch}
@@ -105,22 +150,34 @@ const StudentResultScreen = ({ navigation }) => {
         </View>
 
         <Text style={styles.resultCount}>
-          {search ? `${filtered.length} results` : `Showing ${filtered.length} of ${students.length}`}
+          {search ? `${records.length} matching records loaded` : `Showing ${records.length} of ${totalImported}`}
         </Text>
-
-        {filtered.length === 0 ? (
+        {error ? (
           <View style={styles.empty}>
-            <MaterialCommunityIcons name="account-search" size={60} color={COLORS.textLight} />
-            <Text style={styles.emptyText}>No students found</Text>
+            <Text style={styles.emptyText}>{error}</Text>
+            <TouchableOpacity onPress={() => loadPage(true, requestId.current)}>
+              <Text style={styles.retryText}>Retry</Text>
+            </TouchableOpacity>
           </View>
+        ) : loading && records.length === 0 ? (
+          <View style={styles.empty}><Text style={styles.emptyText}>Loading students…</Text></View>
         ) : (
           <FlatList
-            data={filtered}
+            data={records}
             renderItem={renderItem}
-            keyExtractor={(_, i) => String(i)}
+            keyExtractor={(item) => String(item.id)}
             ItemSeparatorComponent={() => <View style={{ height: 6 }} />}
-            contentContainerStyle={{ padding: 12, paddingTop: 4 }}
+            contentContainerStyle={{ padding: 12, paddingTop: 4, flexGrow: records.length ? 0 : 1 }}
             showsVerticalScrollIndicator={false}
+            onEndReached={loadMore}
+            onEndReachedThreshold={0.4}
+            ListEmptyComponent={
+              <View style={styles.empty}>
+                <MaterialCommunityIcons name="account-search" size={60} color={COLORS.textLight} />
+                <Text style={styles.emptyText}>No students found</Text>
+              </View>
+            }
+            ListFooterComponent={loadingMore ? <Text style={styles.emptyText}>Loading more…</Text> : null}
           />
         )}
       </View>
@@ -137,8 +194,10 @@ const StudentCard = ({ student }) => {
     { label: 'Institution / Company', value: student.institutionalClient, icon: 'domain' },
     { label: 'SIDH Registration ID', value: student.sidhId, icon: 'card-account-details' },
     { label: 'Result', value: student.result, icon: 'trophy' },
-    { label: 'Mobile', value: student.mobileNumber, icon: 'phone' },
-    { label: 'Email', value: student.email, icon: 'email' },
+    { label: 'User ID', value: student.userId, icon: 'identifier' },
+    { label: 'Mobile', value: maskMobileNumber(student.mobileNumber), icon: 'phone' },
+    { label: 'Email', value: maskEmail(student.email), icon: 'email' },
+    { label: 'Aadhaar', value: student.aadharNo, icon: 'shield-lock' },
   ];
 
   return (
@@ -230,6 +289,7 @@ const styles = StyleSheet.create({
 
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 60 },
   emptyText: { fontSize: 15, color: COLORS.textSecondary, marginTop: 12 },
+  retryText: { marginTop: 14, color: COLORS.primary, fontWeight: '700' },
 
   // Detail card styles
   statusBanner: {

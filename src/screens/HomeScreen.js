@@ -44,6 +44,15 @@ const HomeScreen = ({ navigation }) => {
       bgColor: '#F3E5F5',
       screen: 'Dashboard',
     },
+    {
+      id: 'search',
+      title: 'Student Records',
+      subtitle: 'Search student information',
+      icon: 'account-search',
+      color: '#5D4037',
+      bgColor: '#EFEBE9',
+      screen: 'StudentResult',
+    },
   ];
 
   return (

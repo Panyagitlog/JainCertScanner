@@ -1,6 +1,6 @@
 # Jain Certificate Scanner
 
-A professional React Native Expo app for Jain University staff to receive and track student certificates by scanning barcodes.
+A React Native Expo app for importing student certificate records, scanning identifiers, and tracking receipt status offline.
 
 ---
 
@@ -15,6 +15,10 @@ A professional React Native Expo app for Jain University staff to receive and tr
 - **Export Excel** — Export updated file with Remark + Received Date columns
 - **Offline First** — No internet required
 - **Haptic Feedback** — Vibration on scan events
+- **Persistent SQLite** — Student, scan, import, and audit data survives app restarts
+- **Exact Matching** — User ID, enrolment number, then SIDH ID; ambiguous matches are rejected
+- **Undo and Scan History** — Successful scans can be safely undone; history is paginated
+- **Privacy** — Aadhaar is reduced to its last four digits; mobile and email are masked in details
 
 ---
 
@@ -32,7 +36,8 @@ JainCertScanner/
 │   └── splash.png
 └── src/
     ├── context/
-    │   └── AppContext.js           # Global state management
+    │   └── AppContext.js           # UI state and SQLite-backed actions
+    ├── database/                   # Schema, migrations, repositories
     ├── screens/
     │   ├── HomeScreen.js           # Landing screen with stats
     │   ├── ImportExcelScreen.js    # Excel file importer
@@ -50,9 +55,9 @@ JainCertScanner/
 
 Make sure you have these installed on your **development machine**:
 
-1. **Node.js** (v18 or later) — https://nodejs.org
-2. **Expo CLI**
-3. **Expo Go app** on your Android phone (from Google Play Store)
+1. **Node.js** (20.19 or later) — https://nodejs.org
+2. An Android device or emulator with the project's development build installed
+3. An authenticated EAS account for cloud development/production builds
 
 ---
 
@@ -61,9 +66,9 @@ Make sure you have these installed on your **development machine**:
 ### Step 1 — Install Node.js
 Download and install from https://nodejs.org/en/download
 
-### Step 2 — Install Expo CLI
+### Step 2 — Install EAS CLI
 ```bash
-npm install -g expo-cli
+npm install -g eas-cli
 ```
 
 ### Step 3 — Clone / Create Project
@@ -80,13 +85,13 @@ cd JainCertScanner
 npm install
 ```
 
-This will install all packages listed in `package.json`:
-- `expo` ~52
-- `expo-camera` ~16 (for `CameraView` and barcode scanning)
-- `expo-document-picker` ~13 (for Excel file selection)
-- `expo-file-system` ~18 (for reading/writing files)
-- `expo-sharing` ~12 (for exporting Excel)
-- `expo-haptics` ~14 (for vibration feedback)
+This installs the Expo SDK 54 dependencies listed in `package.json`, including:
+- `expo-camera` ~17 (for `CameraView` and barcode scanning)
+- `expo-document-picker` ~14 (for Excel file selection)
+- `expo-file-system` ~19 (for reading and writing files)
+- `expo-sqlite` ~16 (for local persistence)
+- `expo-sharing` ~14 (for exporting Excel)
+- `expo-haptics` ~15 (for vibration feedback)
 - `react-native-paper` ^5 (UI components)
 - `@react-navigation/native` + `stack` + `bottom-tabs`
 - `xlsx` ^0.18.5 (SheetJS for Excel processing)
@@ -97,10 +102,9 @@ This will install all packages listed in `package.json`:
 npx expo start
 ```
 
-### Step 6 — Open on Android
-1. Open **Expo Go** app on your Android phone
-2. Scan the **QR code** shown in your terminal
-3. The app will load on your device
+### Step 6 — Build and open on Android
+This app enables SQLCipher for its database, so it requires a native development build and does not run in Expo Go.
+Create a development build with `eas build --platform android --profile development`, install it, then run `npm start` and open the development client.
 
 ---
 
@@ -122,7 +126,7 @@ Your Excel file should have these columns (column names are flexible — the app
 | Received Date | Auto-added | Date of scan |
 | Received Time | Auto-added | Time of scan |
 
-> **Note:** The columns `Remark`, `Received Date`, and `Received Time` are automatically added/managed by the app.
+> **Note:** Rows need at least one User ID, enrolment number, or SIDH ID. `Remark`, `Received Date`, and `Received Time` are managed by the app. Full Aadhaar numbers and student account passwords are not retained.
 
 ---
 
@@ -182,7 +186,7 @@ npx expo start --clear
 ```
 
 ### Expo Go version mismatch
-Make sure your Expo Go app version supports SDK 52. Update Expo Go from the Play Store.
+Make sure your Expo Go app version supports SDK 54. Update Expo Go from the Play Store.
 
 ---
 
@@ -190,11 +194,12 @@ Make sure your Expo Go app version supports SDK 52. Update Expo Go from the Play
 
 | Package | Version | Purpose |
 |---|---|---|
-| expo-camera | ~16.0.0 | CameraView + barcode scanning |
-| expo-document-picker | ~13.0.0 | File selection from storage |
-| expo-file-system | ~18.0.0 | Reading file bytes |
-| expo-sharing | ~12.0.0 | Sharing exported Excel |
-| expo-haptics | ~14.0.0 | Vibration feedback |
+| expo-camera | ~17.0.0 | CameraView + barcode scanning |
+| expo-document-picker | ~14.0.0 | File selection from storage |
+| expo-file-system | ~19.0.0 | Reading and writing files |
+| expo-sqlite | ~16.0.0 | Persistent local database |
+| expo-sharing | ~14.0.0 | Sharing exported Excel |
+| expo-haptics | ~15.0.0 | Vibration feedback |
 | xlsx (SheetJS) | ^0.18.5 | Excel parsing and generation |
 | react-native-paper | ^5.12.3 | Material UI components |
 | @react-navigation/stack | ^6.4.1 | Screen navigation |
@@ -203,11 +208,11 @@ Make sure your Expo Go app version supports SDK 52. Update Expo Go from the Play
 
 ## 👨‍💻 Tech Stack
 
-- **React Native** with **Expo SDK 52**
+- **React Native** with **Expo SDK 54**
 - **JavaScript** (ES6+, functional components, hooks)
-- **React Context API** for state management
+- **SQLite** for durable student and scan records; Context keeps a 100-record display window
 - **SheetJS** for Excel processing
-- **expo-camera v16** with `CameraView` (NOT the deprecated `expo-barcode-scanner`)
+- **expo-camera v17** with `CameraView` (NOT the deprecated `expo-barcode-scanner`)
 
 ---
 

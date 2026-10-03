@@ -1,45 +1,48 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// barcodeSearch.js
-// Searches students by barcode value across userId, enrolmentNo, sidhId
-//
-// ✅ FIX: Column P "User Id " has a trailing space in Excel.
-//         parseExcelFile (excelHelper.js) normalizes headers with .trim()
-//         so student.userId is correctly populated now.
-//
-// This function does exact match first, then partial — so "24JCSV124535"
-// will match a userId of "24JCSV124535" exactly.
-// ─────────────────────────────────────────────────────────────────────────────
+const identifierFields = ['user_id', 'enrollment_no', 'sidh_id'];
 
-export const searchStudentByBarcode = (students, scannedCode) => {
-  if (!scannedCode || !Array.isArray(students)) return null;
+export const normalizeBarcode = (value) =>
+  String(value ?? '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/\s+/g, '')
+    .trim()
+    .toUpperCase();
 
-  const code = String(scannedCode).trim().toUpperCase();
+export const isValidBarcode = (value) => {
+  const normalized = normalizeBarcode(value);
+  return normalized.length > 0 && normalized.length <= 128;
+};
 
-  console.log('[barcodeSearch] Searching for:', code, '| Total students:', students.length);
+export const findStudentByBarcode = async (database, barcode) => {
+  const normalized = normalizeBarcode(barcode);
+  if (!isValidBarcode(normalized)) return { status: 'INVALID', student: null };
 
-  // Debug: log first 3 students to verify userId is populated
-  students.slice(0, 3).forEach((s, i) => {
-    console.log(`[barcodeSearch] Student[${i}] userId="${s.userId}" enrolment="${s.enrolmentNo}" sidhId="${s.sidhId}"`);
-  });
+  for (const field of identifierFields) {
+    const rows = await database.getAllAsync(
+      `SELECT * FROM students WHERE ${field} = ? LIMIT 2`,
+      normalized
+    );
 
-  for (let i = 0; i < students.length; i++) {
-    const s = students[i];
-
-    const userId    = String(s.userId     || '').trim().toUpperCase();
-    const enrolment = String(s.enrolmentNo || '').trim().toUpperCase();
-    const sidhId    = String(s.sidhId      || '').trim().toUpperCase();
-
-    // ── Exact match ──────────────────────────────────────────────────────
-    if (code === userId)    { console.log('[barcodeSearch] ✅ Exact userId match:', s.studentName);    return s; }
-    if (code === enrolment) { console.log('[barcodeSearch] ✅ Exact enrolment match:', s.studentName); return s; }
-    if (code === sidhId)    { console.log('[barcodeSearch] ✅ Exact sidhId match:', s.studentName);    return s; }
-
-    // ── Partial match ─────────────────────────────────────────────────────
-    if (userId    && (code.includes(userId)    || userId.includes(code)))    { console.log('[barcodeSearch] ✅ Partial userId match:', s.studentName);    return s; }
-    if (enrolment && (code.includes(enrolment) || enrolment.includes(code))) { console.log('[barcodeSearch] ✅ Partial enrolment match:', s.studentName); return s; }
-    if (sidhId    && (code.includes(sidhId)    || sidhId.includes(code)))    { console.log('[barcodeSearch] ✅ Partial sidhId match:', s.studentName);    return s; }
+    if (rows.length > 1) {
+      return { status: 'INVALID', student: null, message: 'Barcode matches multiple records.' };
+    }
+    if (rows.length === 1) return { status: 'MATCH', student: rows[0] };
   }
 
-  console.log('[barcodeSearch] ❌ No match found for:', code);
+  return { status: 'NOT_FOUND', student: null };
+};
+
+export const searchStudentByBarcode = (students, scannedCode) => {
+  const code = normalizeBarcode(scannedCode);
+  if (!code || !Array.isArray(students)) return null;
+
+  for (const field of ['userId', 'enrolmentNo', 'sidhId']) {
+    const matches = students.filter(
+      (student) => normalizeBarcode(student[field]) === code
+    );
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) return null;
+  }
+
   return null;
 };

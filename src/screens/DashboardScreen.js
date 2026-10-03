@@ -1,11 +1,10 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
   ScrollView,
-  FlatList,
   TextInput,
   Alert,
   ActivityIndicator,
@@ -13,43 +12,94 @@ import {
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { useApp } from '../context/AppContext';
+import { getDatabase } from '../database/database';
+import { listAllStudents, searchStudents } from '../database/studentsRepository';
 import { exportToExcel } from '../utils/excelHelper';
 import { COLORS, SHADOW, RADIUS } from '../utils/theme';
 
 const TABS = ['Overview', 'Received', 'Pending', 'All'];
 
 const DashboardScreen = ({ navigation }) => {
-  const { students, fileName, totalImported, totalScanned, pending, duplicateCount } = useApp();
+  const { fileName, totalImported, totalScanned, pending, duplicateCount } = useApp();
   const [activeTab, setActiveTab] = useState('Overview');
   const [search, setSearch] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [records, setRecords] = useState([]);
+  const [loadingRecords, setLoadingRecords] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const [recordsError, setRecordsError] = useState(null);
+  const offset = useRef(0);
+  const hasMoreRef = useRef(true);
+  const loadingMoreRef = useRef(false);
+  const requestId = useRef(0);
 
   const handleExport = async () => {
-    if (students.length === 0) {
+    if (totalImported === 0) {
       Alert.alert('No Data', 'Import student data first.');
       return;
     }
-    setExporting(true);
-    const result = await exportToExcel(students, fileName);
-    setExporting(false);
-    if (!result.success) Alert.alert('Export Failed', result.error);
+    try {
+      setExporting(true);
+      const database = await getDatabase();
+      const allStudents = await listAllStudents(database);
+      const result = await exportToExcel(allStudents, fileName);
+      if (!result.success) Alert.alert('Export Failed', result.error);
+    } catch {
+      Alert.alert('Export Failed', 'Student records could not be read for export.');
+    } finally {
+      setExporting(false);
+    }
   };
 
-  const filtered = students.filter((s) => {
-    const q = search.toLowerCase();
-    const matchesSearch =
-      !q ||
-      s.studentName.toLowerCase().includes(q) ||
-      s.enrolmentNo.toLowerCase().includes(q) ||
-      s.sidhId.toLowerCase().includes(q) ||
-      s.courseName.toLowerCase().includes(q);
+  const loadPage = useCallback(async (reset, activeRequest) => {
+    if (!reset && (!hasMoreRef.current || loadingMoreRef.current)) return;
+    if (reset) setLoadingRecords(true);
+    else {
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+    }
+    const status = activeTab === 'Received' ? 'RECEIVED' : activeTab === 'Pending' ? 'PENDING' : 'ALL';
+    try {
+      const database = await getDatabase();
+      const pageOffset = reset ? 0 : offset.current;
+      const page = await searchStudents(database, search, status, 50, pageOffset);
+      if (activeRequest !== requestId.current) return;
+      setRecords((current) => reset ? page : [...current, ...page]);
+      offset.current = pageOffset + page.length;
+      hasMoreRef.current = page.length === 50;
+      setHasMore(hasMoreRef.current);
+      setRecordsError(null);
+    } catch {
+      if (activeRequest === requestId.current) {
+        setRecordsError('Student records could not be loaded.');
+      }
+    } finally {
+      if (activeRequest === requestId.current) {
+        loadingMoreRef.current = false;
+        setLoadingRecords(false);
+        setLoadingMore(false);
+      }
+    }
+  }, [activeTab, search]);
 
-    if (activeTab === 'Received') return matchesSearch && s.remark === 'Received';
-    if (activeTab === 'Pending') return matchesSearch && s.remark !== 'Received';
-    if (activeTab === 'All') return matchesSearch;
-    return false;
-  });
+  useFocusEffect(useCallback(() => {
+    const activeRequest = ++requestId.current;
+    setRecords([]);
+    setLoadingRecords(true);
+    setRecordsError(null);
+    offset.current = 0;
+    hasMoreRef.current = true;
+    setHasMore(true);
+    const timer = setTimeout(() => loadPage(true, activeRequest), 250);
+    return () => clearTimeout(timer);
+  }, [loadPage]));
+
+  const loadMore = () => {
+    if (!loadingRecords && hasMore) loadPage(false, requestId.current);
+  };
 
   const pct = totalImported > 0 ? (totalScanned / totalImported) * 100 : 0;
 
@@ -167,7 +217,7 @@ const DashboardScreen = ({ navigation }) => {
               <MaterialCommunityIcons name="magnify" size={20} color={COLORS.textSecondary} />
               <TextInput
                 style={styles.searchInput}
-                placeholder="Search by name, enrolment or SIDH ID..."
+                placeholder="Search name, ID, mobile, company, or course..."
                 placeholderTextColor={COLORS.textLight}
                 value={search}
                 onChangeText={setSearch}
@@ -180,28 +230,45 @@ const DashboardScreen = ({ navigation }) => {
             </View>
 
             <Text style={styles.listCount}>
-              {filtered.length} record{filtered.length !== 1 ? 's' : ''}
+              {records.length} record{records.length !== 1 ? 's' : ''} loaded
             </Text>
 
-            {filtered.length === 0 ? (
+            {recordsError ? (
+              <View style={styles.emptyState}>
+                <Text style={styles.emptyText}>{recordsError}</Text>
+                <TouchableOpacity onPress={() => loadPage(true, requestId.current)}>
+                  <Text style={styles.loadMoreText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : loadingRecords && records.length === 0 ? (
+              <View style={styles.emptyState}><ActivityIndicator color={COLORS.primary} /></View>
+            ) : records.length === 0 ? (
               <View style={styles.emptyState}>
                 <MaterialCommunityIcons name="database-off" size={48} color={COLORS.textLight} />
                 <Text style={styles.emptyText}>No records found</Text>
               </View>
             ) : (
-              <FlatList
-                data={filtered}
-                renderItem={renderStudent}
-                keyExtractor={(_, i) => String(i)}
-                scrollEnabled={false}
-                ItemSeparatorComponent={() => <View style={styles.separator} />}
-              />
+              <>
+                {records.map((item) => (
+                  <View key={item.id}>
+                    {renderStudent({ item })}
+                    <View style={styles.separator} />
+                  </View>
+                ))}
+                {hasMore && (
+                  <TouchableOpacity style={styles.loadMoreButton} onPress={loadMore} disabled={loadingMore}>
+                    {loadingMore
+                      ? <ActivityIndicator color={COLORS.primary} />
+                      : <Text style={styles.loadMoreText}>Load more records</Text>}
+                  </TouchableOpacity>
+                )}
+              </>
             )}
           </View>
         )}
 
         {/* Export Button */}
-        <TouchableOpacity style={styles.exportBtn} onPress={handleExport} disabled={exporting || students.length === 0}>
+        <TouchableOpacity style={styles.exportBtn} onPress={handleExport} disabled={exporting || totalImported === 0}>
           {exporting ? (
             <ActivityIndicator color={COLORS.white} size="small" />
           ) : (
@@ -339,6 +406,8 @@ const styles = StyleSheet.create({
   },
   remarkText: { fontSize: 11, fontWeight: '700' },
   separator: { height: 6 },
+  loadMoreButton: { alignItems: 'center', padding: 12 },
+  loadMoreText: { color: COLORS.primary, fontWeight: '700' },
 
   emptyState: { alignItems: 'center', paddingVertical: 32 },
   emptyText: { fontSize: 15, color: COLORS.textSecondary, marginTop: 12 },
