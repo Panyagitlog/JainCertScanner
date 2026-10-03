@@ -12,6 +12,8 @@ import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
 import ErrorBoundary from './src/components/ErrorBoundary';
 
 import { AppProvider, useApp } from './src/context/AppContext';
+import { AuthProvider, useAuth } from './src/context/AuthContext';
+import LoginScreen from './src/screens/LoginScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import ImportExcelScreen from './src/screens/ImportExcelScreen';
 import ScannerScreen from './src/screens/ScannerScreen';
@@ -38,13 +40,33 @@ export default function App() {
       <GestureHandlerRootView style={{ flex: 1 }}>
         <SafeAreaProvider>
           <PaperProvider theme={paperTheme}>
-            <AppProvider>
-              <Application />
-            </AppProvider>
+            <AuthProvider>
+              <AuthGate />
+            </AuthProvider>
           </PaperProvider>
         </SafeAreaProvider>
       </GestureHandlerRootView>
     </ErrorBoundary>
+  );
+}
+
+function AuthGate() {
+  const { session, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+        <ActivityIndicator size="large" color={COLORS.primary} />
+      </View>
+    );
+  }
+
+  if (!session) return <LoginScreen />;
+
+  return (
+    <AppProvider>
+      <Application />
+    </AppProvider>
   );
 }
 

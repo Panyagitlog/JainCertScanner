@@ -10,11 +10,13 @@ import {
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import { COLORS, SHADOW, RADIUS } from '../utils/theme';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 const HomeScreen = ({ navigation }) => {
   const { totalImported, totalScanned, pending, fileName } = useApp();
+  const { signOut } = useAuth();
 
   const menuItems = [
     {
@@ -67,12 +69,15 @@ const HomeScreen = ({ navigation }) => {
         <View style={styles.header}>
           <View style={styles.headerTop}>
             <View style={styles.logoContainer}>
-              <MaterialCommunityIcons name="certificate" size={32} color={COLORS.white} />
+              <Image source={require('../../assets/logo.png')} style={{ width: 40, height: 40 }} resizeMode="contain" />
             </View>
             <View style={styles.headerText}>
               <Text style={styles.headerTitle}>Jain Certificate</Text>
               <Text style={styles.headerSubtitle}>Dev.Pranav Phalke</Text>
             </View>
+            <TouchableOpacity onPress={signOut} accessibilityRole="button" accessibilityLabel="Sign out">
+              <MaterialCommunityIcons name="logout" size={26} color={COLORS.white} />
+            </TouchableOpacity>
           </View>
 
           {fileName && (
